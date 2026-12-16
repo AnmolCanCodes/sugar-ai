@@ -9,7 +9,7 @@ import os
 import time
 from typing import Dict, Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
@@ -37,6 +37,12 @@ class PromptedLLMRequest(BaseModel):
     top_p: float = Field(0.9, gt=0.0, le=1.0, description="Top-p (nucleus) sampling parameter")
     top_k: int = Field(50, ge=0, description="Top-k sampling parameter")
     think: bool = Field(False, description="Enable model reasoning (Ollama only, defaults off)")
+
+
+class ChangeModelRequest(BaseModel):
+    """Request body for changing the active model."""
+    model: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
 
 router = APIRouter(tags=["api"])
 
@@ -362,34 +368,36 @@ async def debug(
 
 @router.post("/change-model")
 async def change_model(
-    model: str, 
-    api_key: str = Query(...), 
-    password: str = Query(...), 
-    request: Request = None
+    request_data: ChangeModelRequest,
+    api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    request: Request = None,
 ):
     """Change the model used by the RAG agent (admin only)"""
     client_ip = request.client.host if request else "unknown"
-    logger.info(f"REQUEST - /change-model - API Key: {api_key[:5]}... - IP: {client_ip} - Model: {model}")
-    
+    if not api_key:
+        raise HTTPException(status_code=401, detail="API key is missing")
+
+    logger.info(f"REQUEST - /change-model - API Key: {api_key[:5]}... - IP: {client_ip} - Model: {request_data.model}")
+
     if api_key not in settings.API_KEYS:
         logger.warning(f"Invalid API key used for model change: {api_key[:5]}... from {client_ip}")
         raise HTTPException(status_code=401, detail="Invalid API key")
-    
+
     user_info = settings.API_KEYS[api_key]
     if not user_info.get("can_change_model", False):
         logger.warning(f"Unauthorized model change attempt by: {user_info['name']} from {client_ip}")
         raise HTTPException(status_code=403, detail="User doesn't have permission to change model")
-    
-    if password != settings.MODEL_CHANGE_PASSWORD:
+
+    if request_data.password != settings.MODEL_CHANGE_PASSWORD:
         logger.warning(f"Invalid password for model change by: {user_info['name']} from {client_ip}")
         raise HTTPException(status_code=403, detail="Invalid model change password")
-    
+
     try:
         from app.providers import create_provider
         provider_factory = partial(
             create_provider,
             provider_name=settings.AI_PROVIDER,
-            model_name=model,
+            model_name=request_data.model,
             quantize=True,
             dev_mode=False,
             base_url=settings.OLLAMA_BASE_URL,
@@ -399,10 +407,10 @@ async def change_model(
             gemini_base_url=settings.GEMINI_BASE_URL,
         )
         await agent.replace_provider(provider_factory)
-        logger.info(f"Model changed to {model} by {user_info['name']}")
-        return {"message": f"Model changed to {model}", "user": user_info["name"]}
+        logger.info(f"Model changed to {request_data.model} by {user_info['name']}")
+        return {"message": f"Model changed to {request_data.model}", "user": user_info["name"]}
     except Exception as e:
-        logger.error(f"Error changing model to {model} by {user_info['name']}: {str(e)}")
+        logger.error(f"Error changing model to {request_data.model} by {user_info['name']}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error changing model: {str(e)}")
 
 
